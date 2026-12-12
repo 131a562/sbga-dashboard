@@ -2,7 +2,8 @@
 // 记录格式见各书签工程的 README「历史记录」：obs = 观测记录（src 'b' 成绩扫描 / 'p' プレイ履歴），snaps = Rating 快照
 // 面板只看「这段时间里哪些谱面的最佳分数提高了、提高了多少」；每次推分对账号 Rating 的影响在 impact.js（推分区块用）
 // 版本号（?v=N）沿用 app.js 带过来的，见 app.js 开头
-const { norm, timeMs, lastRunOf } = await import('./common.js' + new URL(import.meta.url).search);
+const V = new URL(import.meta.url).search;
+const [{ norm, timeMs, lastRunOf }, { withVersionShifts, capSnap }] = await Promise.all([import('./common.js' + V), import('./version.js' + V)]);
 
 const num = (x) => x.toLocaleString('en-US');
 const fmtAch = (a) => (a / 10000).toFixed(4) + '%';
@@ -37,8 +38,12 @@ function maimaiKey(obs) {
 export const GAMES = [
   {
     id: 'chunithm', label: 'CHUNITHM', color: '#e0a800',
+    // 定数表：SBGA TOOL 每天整理的那份，读不到时退回原来的来源（B50 图、推分的推算、找大版本更新的日期用）
+    dbUrls: ['https://131a562.github.io/sbga-tool/data/feed/chunithm-music-ex.json', 'https://otoge-db.net/chunithm/data/music-ex.json'],
     // v3 以前（没有起点）的记录：把第一次成绩扫描的时间当作起点（同 chuni-b50 的 migrateHist）
+    // Mate PLUS 起书签把 Rating 页面上的候补曲也读进了快照：只取枠内的 30 / 20 首（version.js 的 capSnap）
     normalize: (h) => {
+      h = { ...h, snaps: h.snaps.map((s) => capSnap('chunithm', s)) };
       if (h.v >= 3) return h;
       const since = h.obs.filter((o) => o.src === 'b').map((o) => o.t).sort()[0] || h.snaps.map((s) => s.t).sort()[0] || '';
       return { ...h, since };
@@ -61,6 +66,8 @@ export const GAMES = [
   },
   {
     id: 'maimai', label: 'maimai DX', color: '#2ea8dc',
+    // 定数表：SBGA TOOL 每天整理的那份，读不到时退回原来的来源（B50 图、推分的推算、找大版本更新的日期用）
+    dbUrls: ['https://131a562.github.io/sbga-tool/data/feed/maimai-music-ex.json', 'https://otoge-db.net/maimai/data/music-ex.json'],
     // v1（没有起点）的记录书签会整份丢弃重新开始，这里也不显示
     normalize: (h) => (h.v === 2 ? h : { ...h, since: '', obs: [], snaps: [] }),
     keyOf: maimaiKey,
@@ -79,6 +86,8 @@ export const GAMES = [
   },
   {
     id: 'ongeki', label: 'オンゲキ', color: '#e0508f',
+    // 定数表：SBGA TOOL 每天整理的那份，读不到时退回原来的来源（B50 图、推分的推算、找大版本更新的日期用）
+    dbUrls: ['https://131a562.github.io/sbga-tool/data/feed/ongeki_record.json', 'https://reiwa.f5.si/ongeki_record.json'],
     // v4 以前的记录书签会整份丢弃，这里也不显示
     normalize: (h) => (h.v === 4 ? h : { ...h, since: '', obs: [], snaps: [] }),
     // 谱面键直接用书签存的 k：一般是「曲名|难度」，同名曲（Singularity 等）是「曲名|难度|艺术家」，
@@ -110,6 +119,7 @@ const nextMark = (tiers, u) => {
 
 // Rating 走势里每一次第一次跨过里程碑的时刻 → [{ ms, value }]；以及下一个里程碑
 // 起点那次的 Rating 只当作出发点，不算里程碑。Rating 掉下来再涨回去不重复算
+// （大版本更新后 Rating 大幅下降，涨回原来的水平也不算，超过以前的最高值才算新的里程碑）
 export function milestones(game, series) {
   const out = [];
   if (!series.length) return { list: out, next: null };
@@ -126,12 +136,15 @@ export function milestones(game, series) {
   return { list: out, next: { value: next / game.scale, gap: (next - now) / game.scale } };
 }
 
-// 一份历史记录 → { since, lastRun, rating, series, plays, chartCount, improved(startMs[, endMs]), milestones }
-export function analyze(game, raw) {
+// 一份历史记录 → { since, lastRun, rating, series, shifts, plays, chartCount, improved(startMs[, endMs]), milestones }
+// db：定数表（可省略），只用来找大版本更新的日期（version.js）
+export function analyze(game, raw, db) {
   const hist = game.normalize({ ...raw, obs: raw.obs || [], snaps: raw.snaps || [] });
   const since = hist.since || '';
   const obs = hist.obs.filter((o) => o.t >= since && game.score(o) >= 0).sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0));
-  const snaps = hist.snaps.filter((s) => s.t >= since);
+  // 快照里补上大版本更新的转换快照（vu，书签还没存的话在这里算出来），见 version.js
+  const snaps = withVersionShifts(game.id, hist.snaps.filter((s) => s.t >= since), hist.obs, db);
+  const real = snaps.filter((s) => !s.vu);
   const sinceMs = since ? timeMs(since) : -Infinity;
 
   // 每个谱面的观测（时间、分数），按时间排好。fresh = 第一次出现时是新打的谱面
@@ -179,14 +192,19 @@ export function analyze(game, raw) {
     return out.sort((a, b) => b.gain - a.gain || b.at - a.at);
   };
 
-  const last = snaps[snaps.length - 1];
-  const series = snaps.filter((s) => s.r > 0).map((s) => ({ ms: timeMs(s.t), r: +s.r }))
+  const last = real[real.length - 1];
+  // Rating 走势。大版本更新的地方有两个点：更新前一刻是旧版本结束时的值（r0），更新时刻是转换后的值（shift: true）
+  const series = snaps.filter((s) => s.r > 0).flatMap((s) => (s.vu
+    ? [{ ms: timeMs(s.t) - 1, r: +s.r0 }, { ms: timeMs(s.t), r: +s.r, shift: true }]
+    : [{ ms: timeMs(s.t), r: +s.r }]))
     .concat(game.extraSeries ? game.extraSeries(obs) : []).sort((a, b) => a.ms - b.ms);
   return {
     since,
-    lastRun: lastRunOf({ obs, snaps }),
+    lastRun: lastRunOf({ obs, snaps: real }),
     rating: last && last.r > 0 ? { value: +last.r, text: game.fmtRating(last.r), sub: game.ratingSub(last) } : null,
     series,
+    // 大版本更新：[{ ms, date: 'YYYY/MM/DD', r0: 更新前的 Rating, r: 转换后的 Rating }]
+    shifts: snaps.filter((s) => s.vu).map((s) => ({ ms: timeMs(s.t), date: s.t.slice(0, 10), r0: +s.r0, r: +s.r })),
     plays: obs.filter((o) => o.src === 'p').map((o) => timeMs(o.t)),
     chartCount: charts.size,
     improved,
@@ -196,7 +214,7 @@ export function analyze(game, raw) {
     milestones: milestones(game, series),
     // B50 图用：所有带曲目列表的快照（按时间从早到晚；书签每次运行、B50 有变化时存一个），
     // 默认用最后一个；以及游戏里的玩家名
-    b50Snaps: snaps.filter((s) => (s.best || []).length || (s.news || []).length),
+    b50Snaps: real.filter((s) => (s.best || []).length || (s.news || []).length),
     get b50Snap() { return this.b50Snaps[this.b50Snaps.length - 1] || null; },
     playerName: hist.name || '',
     rawObs: obs, // 起点之后的观测记录（音击的 B50 图从成绩扫描里取プラチナスコア）

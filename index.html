@@ -94,6 +94,10 @@
   ul.list.push .l2 { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 12px; color: var(--muted); }
   ul.list.push .l2 b { font-size: 13px; color: var(--ink); }
   ul.list.push .where { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* 推分区块里大版本更新的分隔行：更新后的推分在上，下面是更新前的 */
+  .shift-line { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin: 10px 0 2px; padding: 4px 8px;
+    border-radius: 6px; background: var(--soft); font-size: 13px; font-weight: 700; }
+  .shift-line.old { font-weight: 400; color: var(--muted); }
   .nw { font-size: 10px; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
   details summary { cursor: pointer; color: var(--accent); font-size: 13px; margin-top: 6px; }
 
@@ -250,6 +254,6 @@
   </div>
 </div>
 <!-- 版本号 v：每次上传新版本时加 1，手机就会下载新脚本，不会继续用缓存里的旧版（见 README「部署」） -->
-<script type="module" src="src/app.js?v=18"></script>
+<script type="module" src="src/app.js?v=19"></script>
 </body>
 </html>

@@ -96,9 +96,19 @@ async function load(names) {
   await Promise.all(list.map(async (game, i) => {
     const r = results[i] = await loadOne(game, names[game.id]);
     render();
-    if (r.status === 'ok') loadImpact(r);
+    if (r.status === 'ok') { loadImpact(r); loadDb(r); }
   }));
   chartFromUrl();
+}
+// 定数表（几 MB）读到之后重新分析一次：大版本更新的日期按定数表里新版本的歌加入的日期算（version.js）。
+// 先不等它，按游玩记录推断的日期显示；日期不一样时再重画
+async function loadDb(r) {
+  const db = await (await import('./b50.js' + V)).loadJson(r.game.dbUrls).catch(() => null);
+  if (!db || !results.includes(r)) return;
+  const a = analyze(r.game, r.hist, db);
+  if (JSON.stringify(a.shifts) === JSON.stringify(r.a.shifts)) return;
+  r.a = a;
+  render();
 }
 // 推分区块里每首歌让账号 Rating 变了多少（src/impact.js）：要下载定数表，先显示列表，算好了再补上。
 // 出勤记录里几次出勤共用一段快照时也用它（见 sessionDelta）
@@ -130,15 +140,26 @@ const ago = (t) => {
   return d <= 0 ? '今天' : d + ' 天前';
 };
 
-// 这段时间里 Rating 的变化：时间段结束时的值 − 开始前最后一个值（开始前没有记录的话用这段时间里的第一个值）
-function ratingDelta(a) {
+// 这段时间里 Rating 的变化：时间段结束时的值 − 开始前最后一个值（开始前没有记录的话用这段时间里的第一个值）。
+// 中间有大版本更新时分段（a.shifts，见 version.js）：更新前 = 旧版本结束时的值 − 开始时，更新后 = 结束时 − 转换后的值，
+// 更新时那一下大幅下降不算进去。返回 [{ d, label }]（没有更新时一段、label 为空），没有记录时 null
+function ratingParts(a) {
   const s = a.series;
   if (s.length < 2) return null;
   const P = period();
   const before = s.filter((p) => p.ms < P.start).pop() || s[0];
   const after = s.filter((p) => p.ms <= P.end).pop();
-  return after ? after.r - before.r : null;
+  if (!after) return null;
+  const shifts = a.shifts.filter((x) => x.ms > before.ms && x.ms <= after.ms);
+  const out = [];
+  let from = before.r;
+  shifts.forEach((x) => { out.push({ d: x.r0 - from }); from = x.r; });
+  out.push({ d: after.r - from });
+  if (shifts.length) out.forEach((p, i) => { p.label = shifts.length === 1 ? (i ? '目前版本' : '上个版本') : i ? md(shifts[i - 1].ms) + ' 更新后' : '更新前'; });
+  return out;
 }
+// 分段的写法：「上个版本 +0.06 · 目前版本 +0.12」；只有一段时就是 +0.12
+const fmtParts = (game, parts) => (parts ? parts.map((p) => (p.label ? esc(p.label) + ' ' : '') + fmtDelta(game, p.d)).join(' · ') : '');
 // Rating 显示到小数点后几位（游戏里的显示）
 const DIGITS = { chunithm: 2, maimai: 0, ongeki: 3 };
 const fmtDelta = (game, d) => {
@@ -166,9 +187,12 @@ function cardHtml(r) {
   const pushed = imp.filter((x) => !x.first);
   const plays = a.plays.filter((ms) => inPeriod(ms, P)).length;
   const stale = a.lastRun && Date.now() - timeMs(a.lastRun) > 14 * DAY;
+  // 中间有大版本更新时，变化分两段写在下面一行（Rating 旁边只放一个数字放不下）
+  const parts = a.rating ? ratingParts(a) : null;
+  const split = parts && parts.length > 1;
   return head +
-    `<div class="rating num">${a.rating ? esc(a.rating.text) : '—'}${a.rating ? fmtDelta(game, ratingDelta(a)) : ''}</div>` +
-    `<div class="small muted">${a.rating ? 'Rating · ' + P.label + '变化' : '还没有 Rating 快照'}</div>` +
+    `<div class="rating num">${a.rating ? esc(a.rating.text) : '—'}${parts && !split ? fmtDelta(game, parts[0].d) : ''}</div>` +
+    `<div class="small muted">${!a.rating ? '还没有 Rating 快照' : split ? 'Rating · ' + P.label + '变化：' + fmtParts(game, parts) : 'Rating · ' + P.label + '变化'}</div>` +
     `<dl class="kv num">` +
     (a.rating ? a.rating.sub.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('') : '') +
     (a.rating && a.milestones.next ? `<dt>下一个里程碑</dt><dd>${esc(game.fmtRating(a.milestones.next.value))}（还差 ${esc(fmtGap(game, a.milestones.next.gap))}）</dd>` : '') +
@@ -201,9 +225,18 @@ function trendSvg(game, a) {
   const y0 = flat ? lo - 1 : lo, y1 = flat ? hi + 1 : hi;
   const X = (ms) => L + (ms - x0) / (x1 - x0 || 1) * (W - L - R);
   const Y = (r) => T + (1 - (r - y0) / (y1 - y0)) * (H - T - B);
+  // 大版本更新：旧版本的线画到更新那一刻，新版本从转换后的值重新画（不画那一下大幅下降），并画一条竖的虚线
+  const shifts = a.shifts.filter((x) => x.ms > x0 && x.ms <= x1);
   let d = '';
-  pts.forEach((p, i) => { d += i ? `H${X(p.ms).toFixed(1)}V${Y(p.r).toFixed(1)}` : `M${X(p.ms).toFixed(1)} ${Y(p.r).toFixed(1)}`; });
+  pts.forEach((p, i) => {
+    if (!i) { d += `M${X(p.ms).toFixed(1)} ${Y(p.r).toFixed(1)}`; return; }
+    const sh = shifts.find((x) => x.ms > pts[i - 1].ms && x.ms <= p.ms);
+    if (sh) d += `H${X(sh.ms).toFixed(1)}M${X(sh.ms).toFixed(1)} ${Y(sh.r).toFixed(1)}`;
+    d += `H${X(p.ms).toFixed(1)}V${Y(p.r).toFixed(1)}`;
+  });
   d += `H${X(x1).toFixed(1)}`;
+  const shiftLines = shifts.map((x) => `<line x1="${X(x.ms).toFixed(1)}" x2="${X(x.ms).toFixed(1)}" y1="2" y2="${H - 2}" stroke="var(--muted)" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>`).join('');
+  const shiftText = shifts.map((x) => `<div class="small muted num">${md(x.ms)} 大版本更新：${esc(game.fmtRating(x.r0))} → ${esc(game.fmtRating(x.r))}（上个版本的新曲并入 BEST）</div>`).join('');
   const fmt = game.fmtRating;
   const lbl = md;
   // 这段时间达成的里程碑：画在当天那一级台阶上
@@ -225,11 +258,12 @@ function trendSvg(game, a) {
   return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(game.label)} Rating 走势">
     ${flat ? '' : `<line x1="${L}" x2="${W - R}" y1="${Y(hi)}" y2="${Y(hi)}" stroke="var(--line)" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"/>
     <line x1="${L}" x2="${W - R}" y1="${Y(lo)}" y2="${Y(lo)}" stroke="var(--line)" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"/>`}
+    ${shiftLines}
     <path d="${d}" fill="none" stroke="${game.color}" stroke-width="2.5" vector-effect="non-scaling-stroke"/>
     ${dots}
   </svg>
   <div class="row small muted num" style="justify-content:space-between"><span>${lbl(x0)}</span>
-    <span>${flat ? '没有变化 · ' + esc(fmt(lo)) : '最低 ' + esc(fmt(lo)) + ' · 最高 ' + esc(fmt(hi))}</span><span>${lbl(x1)}</span></div>${msText}`;
+    <span>${flat ? '没有变化 · ' + esc(fmt(lo)) : '最低 ' + esc(fmt(lo)) + ' · 最高 ' + esc(fmt(hi))}</span><span>${lbl(x1)}</span></div>${shiftText}${msText}`;
 }
 
 // ---- 出勤 ----
@@ -253,8 +287,10 @@ function sessionsOf(ok) {
 // 把这次出勤里的加起来（推算还没算好、或者推分在第一个快照之前时不显示）。all：全部出勤（sessionsOf）
 function sessionDelta(r, x, all) {
   const a = r.a;
+  // 出勤之后有大版本更新时，只看到更新前一刻为止（旧版本结束时的值），更新时的大幅下降不算这次出勤的
+  const lim = Math.min(x.nextStart, ...a.shifts.filter((s) => s.ms > x.end).map((s) => s.ms));
   const before = a.series.filter((p) => p.ms < x.start).pop();
-  const after = a.series.filter((p) => p.ms < x.nextStart).pop();
+  const after = a.series.filter((p) => p.ms < lim).pop();
   const next = a.series.find((p) => p.ms > x.end);
   const shared = all.some((y) => y !== x && y.games.has(r) && y.start > (before ? before.ms : -Infinity) && y.end < (next ? next.ms : Infinity));
   if (!shared) return before && after && after.ms >= x.start ? after.r - before.r : null;
@@ -365,16 +401,24 @@ function pushHtml(r) {
   const { game } = r;
   const a = r.a;
   const P = period();
-  const byKey = new Map();
-  (Array.isArray(r.impact) ? r.impact : []).forEach((x) => {
-    if (!inPeriod(x.ms, P)) return;
-    if (!byKey.has(x.key)) byKey.set(x.key, []);
-    byKey.get(x.key).push(x);
-  });
-  // 让账号 Rating 涨得多的在前；没进枠的放在后面，按提高的分数排
-  const rows = a.improved(P.start, P.end).map((x) => ({ x, im: impactOf(r, byKey.get(x.key)) }))
-    .sort((p, q) => (q.im.d ?? -1) - (p.im.d ?? -1) || q.x.gain - p.x.gain || q.x.at - p.x.at);
-  const delta = ratingDelta(a);
+  // 这段时间里有大版本更新时分成几段：更新后的在上，中间一行写哪天更新了，下面是更新前的（各自从当时的 B50 推算）
+  const cuts = a.shifts.filter((x) => inPeriod(x.ms, P)).map((x) => x.ms);
+  const segs = [P.start, ...cuts].map((from, i) => ({ from, to: i < cuts.length ? cuts[i] - 1 : P.end, cut: cuts[i - 1] }));
+  const parts = ratingParts(a);
+  const keys = new Set();
+  const segHtml = (seg) => {
+    const byKey = new Map();
+    (Array.isArray(r.impact) ? r.impact : []).forEach((x) => {
+      if (x.ms < seg.from || x.ms > seg.to) return;
+      if (!byKey.has(x.key)) byKey.set(x.key, []);
+      byKey.get(x.key).push(x);
+    });
+    // 让账号 Rating 涨得多的在前；没进枠的放在后面，按提高的分数排
+    const rows = a.improved(seg.from, seg.to).map((x) => ({ x, im: impactOf(r, byKey.get(x.key)) }))
+      .sort((p, q) => (q.im.d ?? -1) - (p.im.d ?? -1) || q.x.gain - p.x.gain || q.x.at - p.x.at);
+    rows.forEach(({ x }) => keys.add(x.key));
+    return rows;
+  };
   // 点一行打开这个谱面的记录（见下面的「谱面记录」）
   const li = ({ x, im }) => `<li class="go" data-game="${game.id}" data-key="${esc(x.key)}"><span class="badge" style="background:${x.diffColor}">${esc(x.diff)}</span>` +
     `<a class="title" href="${esc(chartHref(game, a.chartByKey(x.key).ref))}" title="${esc(x.title)}">${esc(x.title)}</a>` +
@@ -384,9 +428,18 @@ function pushHtml(r) {
     `<span class="where">${esc(im.note)}</span></div></li>`;
   const listOf = (arr, n) => `<ul class="list push">${arr.slice(0, n).map(li).join('')}</ul>` +
     (arr.length > n ? `<details><summary>其余 ${arr.length - n} 首</summary><ul class="list push">${arr.slice(n).map(li).join('')}</ul></details>` : '');
+  const blocks = segs.map((seg) => ({ seg, rows: segHtml(seg) })).reverse();
+  // 每段的 Rating 变化（ratingParts 和 segs 一一对应）写在这一段的分隔行上
+  const partOf = (i) => (parts && parts.length === segs.length ? parts[segs.length - 1 - i] : null);
+  const body = blocks.map(({ seg, rows }, i) => {
+    const part = partOf(i);
+    const head = seg.cut ? `<div class="shift-line"><span>${md(seg.cut)} 大版本更新</span>${part ? `<span class="num">${fmtDelta(game, part.d)}</span>` : ''}</div>` : '';
+    const tail = cuts.length && !seg.cut ? `<div class="shift-line old"><span>更新前</span>${part ? `<span class="num">${fmtDelta(game, part.d)}</span>` : ''}</div>` : '';
+    const list = rows.length ? listOf(rows, 15) : `<div class="empty">${cuts.length ? '没有新成绩' : P.inText + '没有新成绩'}</div>`;
+    return head + tail + list;
+  }).join('');
   return `<div class="push-head"><b style="color:${game.color}">${esc(game.label)}</b>` +
-    `<span class="small num">${rows.length} 首有新成绩${delta != null ? ' · Rating ' + fmtDelta(game, delta) : ''}</span></div>` +
-    (rows.length ? listOf(rows, 15) : `<div class="empty">${P.inText}没有新成绩</div>`);
+    `<span class="small num">${keys.size} 首有新成绩${parts ? ' · Rating ' + fmtParts(game, parts) : ''}</span></div>` + body;
 }
 
 function render() {

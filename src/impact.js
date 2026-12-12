@@ -6,7 +6,7 @@
 // 谱面键用 games.js 的 keyOf（和推分列表的 improved() 一致），快照的行也换成同样的键。
 // 定数表和 B50 图用的是同一份（SBGA TOOL 每天整理的，读不到退回原来的来源），打开面板时才下载
 const V = new URL(import.meta.url).search;
-const [{ norm, byTime, timeMs }, { loadJson }] = await Promise.all([import('./common.js' + V), import('./b50.js' + V)]);
+const [{ norm, byTime, timeMs }, { loadJson }, { withVersionShifts }] = await Promise.all([import('./common.js' + V), import('./b50.js' + V), import('./version.js' + V)]);
 
 const sumOf = (m) => (m ? [...m.values()].reduce((a, v) => a + v, 0) : 0);
 
@@ -29,7 +29,6 @@ function chuniCents(s, c) {
 }
 
 const chunithm = {
-  urls: ['https://131a562.github.io/sbga-tool/data/feed/chunithm-music-ex.json', 'https://otoge-db.net/chunithm/data/music-ex.json'],
   frames: { best: 30, news: 20 }, label: { best: 'BEST30', news: 'NEW20' }, digits: 2,
   setup(list, snaps) {
     const byId = new Map(list.map((m) => [String(m.id), m]));
@@ -97,7 +96,6 @@ function maiRating(c, a10000, fc) {
 }
 
 const maimai = {
-  urls: ['https://131a562.github.io/sbga-tool/data/feed/maimai-music-ex.json', 'https://otoge-db.net/maimai/data/music-ex.json'],
   frames: { best: 35, news: 15 }, label: { best: 'BEST35', news: 'NEW15' }, digits: 0,
   setup(list) {
     const byImg = new Map(), byTitle = new Map();
@@ -165,7 +163,6 @@ const ongekiTs = (inf, st) => ongekiMilli(inf.c, st.s, st.l === 'AB+' && st.s < 
 const ongekiPs = (inf, st) => Math.min(st.st || 0, 5) * Math.round(inf.c * 10) ** 2;
 
 const ongeki = {
-  urls: ['https://131a562.github.io/sbga-tool/data/feed/ongeki_record.json', 'https://reiwa.f5.si/ongeki_record.json'],
   frames: { news: 10, best: 50, ps: 50 }, label: { news: 'NEW10', best: 'BEST50', ps: 'P-SCORE50' }, digits: 3,
   setup(list) {
     const byKey = new Map();
@@ -225,9 +222,12 @@ export async function accountImpact(game, raw) {
   const hist = game.normalize({ ...raw, obs: raw.obs || [], snaps: raw.snaps || [] });
   const since = hist.since || '';
   const obs = hist.obs.filter((o) => o.t >= since).sort(byTime);
-  // 没有曲目列表的快照（书签旧版本、数据不全）不能当起点
-  const snaps = hist.snaps.filter((s) => s.t >= since && ((s.best || []).length || (s.news || []).length)).sort(byTime);
-  const ctx = R.setup(await loadJson(R.urls), snaps);
+  // 没有曲目列表的快照（书签旧版本、数据不全）不能当起点。大版本更新的地方补上转换快照（version.js）：
+  // 更新之后的推分从转换后的 B50 开始算
+  const db = await loadJson(game.dbUrls);
+  const snaps = withVersionShifts(game.id, hist.snaps.filter((s) => s.t >= since), hist.obs, db)
+    .filter((s) => (s.best || []).length || (s.news || []).length);
+  const ctx = R.setup(db, snaps.filter((s) => !s.vu));
   const keyOf = game.keyOf(obs);
 
   // 谱面键 → 定数等（用第一次见到它的记录 / 快照行查）
@@ -299,7 +299,8 @@ export async function accountImpact(game, raw) {
   groups.forEach((list, i) => {
     const prev = snaps[i], next = snaps[i + 1] || null;
     const st = Object.fromEntries(Object.entries(fromSnap(prev)).map(([f, m]) => [f, new Map(m)]));
-    const nextIn = next ? keysOf(next) : null;
+    // 后一个是转换快照时，它的 B50 是转换后的样子，不能用来判断旧版本里进没进枠
+    const nextIn = next && !next.vu ? keysOf(next) : null;
     const accountOf = disp(i);
     const total = () => frames.reduce((a, f) => a + sumOf(st[f]), 0);
     // 同一首歌在一段里推了好几次：后一个快照里在枠里 = 最后一次推分后在里面，前面几次不一定进了

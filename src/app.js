@@ -46,6 +46,8 @@ const ymd = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, 
 const dayMs = (s) => { const m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})$/); return m ? new Date(+m[1], m[2] - 1, +m[3]).getTime() : NaN; };
 // 自选的日期：第一次点「自选」时默认是最近 30 天
 let custom = store.get('custom', null);
+// 推分窗口的开关状态：游戏的大窗口记在浏览器里，版本的小窗口只在这次打开页面时记住（见 renderPushes 下面）
+const pushOpen = store.get('pushOpen', {});
 if (!custom || !(dayMs(custom.from) <= dayMs(custom.to))) custom = { from: ymd(new Date(Date.now() - 29 * DAY)), to: ymd(new Date()) };
 const periodBtns = [...document.querySelectorAll('#period button')];
 const fromInput = $('#range-from'), toInput = $('#range-to');
@@ -159,7 +161,8 @@ function ratingParts(a) {
   return out;
 }
 // 分段的写法：「上个版本 +0.06 · 目前版本 +0.12」；只有一段时就是 +0.12
-const fmtParts = (game, parts) => (parts ? parts.map((p) => (p.label ? esc(p.label) + ' ' : '') + fmtDelta(game, p.d)).join(' · ') : '');
+// 每段包在 .keep 里不拆开，窄屏时只在「·」处换行
+const fmtParts = (game, parts) => (parts ? parts.map((p) => `<span class="keep">${p.label ? esc(p.label) + ' ' : ''}${fmtDelta(game, p.d)}</span>`).join(' · ') : '');
 // Rating 显示到小数点后几位（游戏里的显示）
 const DIGITS = { chunithm: 2, maimai: 0, ongeki: 3 };
 const fmtDelta = (game, d) => {
@@ -187,12 +190,13 @@ function cardHtml(r) {
   const pushed = imp.filter((x) => !x.first);
   const plays = a.plays.filter((ms) => inPeriod(ms, P)).length;
   const stale = a.lastRun && Date.now() - timeMs(a.lastRun) > 14 * DAY;
-  // 中间有大版本更新时，变化分两段写在下面一行（Rating 旁边只放一个数字放不下）
+  // 中间有大版本更新时，变化分两段，一段一行叠在大号 Rating 旁边（「上个版本 +0.26」/「目前版本 +2.88」）
   const parts = a.rating ? ratingParts(a) : null;
   const split = parts && parts.length > 1;
+  const side = !parts ? '' : split ? `<span class="parts">${parts.map((p) => `<span class="keep">${esc(p.label)} ${fmtDelta(game, p.d)}</span>`).join('')}</span>` : fmtDelta(game, parts[0].d);
   return head +
-    `<div class="rating num">${a.rating ? esc(a.rating.text) : '—'}${parts && !split ? fmtDelta(game, parts[0].d) : ''}</div>` +
-    `<div class="small muted">${!a.rating ? '还没有 Rating 快照' : split ? 'Rating · ' + P.label + '变化：' + fmtParts(game, parts) : 'Rating · ' + P.label + '变化'}</div>` +
+    `<div class="rating num">${a.rating ? esc(a.rating.text) : '—'}${side}</div>` +
+    `<div class="small muted">${!a.rating ? '还没有 Rating 快照' : 'Rating · ' + P.label + '变化'}</div>` +
     `<dl class="kv num">` +
     (a.rating ? a.rating.sub.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('') : '') +
     (a.rating && a.milestones.next ? `<dt>下一个里程碑</dt><dd>${esc(game.fmtRating(a.milestones.next.value))}（还差 ${esc(fmtGap(game, a.milestones.next.gap))}）</dd>` : '') +
@@ -236,7 +240,7 @@ function trendSvg(game, a) {
   });
   d += `H${X(x1).toFixed(1)}`;
   const shiftLines = shifts.map((x) => `<line x1="${X(x.ms).toFixed(1)}" x2="${X(x.ms).toFixed(1)}" y1="2" y2="${H - 2}" stroke="var(--muted)" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>`).join('');
-  const shiftText = shifts.map((x) => `<div class="small muted num">${md(x.ms)} 大版本更新：${esc(game.fmtRating(x.r0))} → ${esc(game.fmtRating(x.r))}（上个版本的新曲并入 BEST）</div>`).join('');
+  const shiftText = shifts.map((x) => `<div class="small muted num"><span class="keep">${md(x.ms)} 大版本更新：${esc(game.fmtRating(x.r0))} → ${esc(game.fmtRating(x.r))}</span><span class="keep">（上个版本的新曲并入 BEST）</span></div>`).join('');
   const fmt = game.fmtRating;
   const lbl = md;
   // 这段时间达成的里程碑：画在当天那一级台阶上
@@ -319,10 +323,30 @@ function sessionsHtml(ok) {
   const li = (x) => sessionHtml(x, all);
   if (!list.length) return `<div class="push-head"><b>出勤记录</b></div><div class="empty">${P.inText}没有记录到游玩</div>`;
   const total = list.reduce((n, x) => n + [...x.games.values()].reduce((s, v) => s + v, 0), 0);
+  // 这段时间里的大版本更新：按时间插在更新前后两次出勤之间，写更新前后的 Rating。同一天几个游戏一起更新时写在一行里
+  const shiftDays = new Map();
+  ok.forEach((r) => r.a.shifts.filter((s) => inPeriod(s.ms, P)).forEach((s) => {
+    const k = dayKey(s.ms);
+    if (!shiftDays.has(k)) shiftDays.set(k, { ms: s.ms, list: [] });
+    shiftDays.get(k).list.push({ r, s });
+  }));
+  const shiftLi = ({ ms, list: xs }) => {
+    const t = new Date(ms);
+    return `<li class="s-shift"><div class="s-date num">${t.getMonth() + 1}/${t.getDate()} ${WEEK[t.getDay()]} <span class="small">大版本更新</span></div>` +
+      `<div class="s-games small num">${xs.sort((p, q) => GAMES.indexOf(p.r.game) - GAMES.indexOf(q.r.game)).map(({ r, s }) =>
+        `<span class="sg"><b style="color:${r.game.color}">${esc(r.game.label)}</b> <span class="keep">Rating ${esc(r.game.fmtRating(s.r0))} → ${esc(r.game.fmtRating(s.r))}</span></span>`).join('')}</div></li>`;
+  };
+  // 出勤（新的在上）和更新提示按时间排在一起；「更早的 N 次」只数出勤
+  const items = list.map((x) => ({ ms: x.start, html: li(x), session: true }))
+    .concat([...shiftDays.values()].map((d) => ({ ms: d.ms, html: shiftLi(d) })))
+    .sort((p, q) => q.ms - p.ms);
   const N = 10;
+  let cut = items.length, seen = 0;
+  items.some((it, i) => (it.session && ++seen > N ? ((cut = i), true) : false));
+  const html = (arr) => arr.map((it) => it.html).join('');
   return `<div class="push-head"><b>出勤记录</b><span class="small num">${list.length} 次 · 共 ${total} 首 · 平均每次 ${Math.round(total / list.length)} 首</span></div>` +
-    `<ul class="list sessions">${list.slice(0, N).map(li).join('')}</ul>` +
-    (list.length > N ? `<details><summary>更早的 ${list.length - N} 次</summary><ul class="list sessions">${list.slice(N).map(li).join('')}</ul></details>` : '');
+    `<ul class="list sessions">${html(items.slice(0, cut))}</ul>` +
+    (list.length > N ? `<details><summary>更早的 ${list.length - N} 次</summary><ul class="list sessions">${html(items.slice(cut))}</ul></details>` : '');
 }
 
 // 出勤日历：最近 26 周（手机 15 周，圆点太小点不中），每天一个圆点。颜色 = 那天打的游戏（几个游戏时从圆心按首数比例分扇形），深浅 = 一共打了几首（分段见下面的 level）
@@ -428,18 +452,31 @@ function pushHtml(r) {
     `<span class="where">${esc(im.note)}</span></div></li>`;
   const listOf = (arr, n) => `<ul class="list push">${arr.slice(0, n).map(li).join('')}</ul>` +
     (arr.length > n ? `<details><summary>其余 ${arr.length - n} 首</summary><ul class="list push">${arr.slice(n).map(li).join('')}</ul></details>` : '');
-  const blocks = segs.map((seg) => ({ seg, rows: segHtml(seg) })).reverse();
-  // 每段的 Rating 变化（ratingParts 和 segs 一一对应）写在这一段的分隔行上
-  const partOf = (i) => (parts && parts.length === segs.length ? parts[segs.length - 1 - i] : null);
-  const body = blocks.map(({ seg, rows }, i) => {
+  const blocks = segs.map((seg, i) => ({ seg, i, rows: segHtml(seg) })).reverse();
+  // 每段的 Rating 变化（ratingParts 和 segs 一一对应）
+  const partOf = (i) => (parts && parts.length === segs.length ? parts[i] : null);
+  const listHtml = (rows) => (rows.length ? listOf(rows, 15) : `<div class="empty">${cuts.length ? '没有新成绩' : P.inText + '没有新成绩'}</div>`);
+  // 有大版本更新时每个版本一个小窗口（更新后的在上）：标题写版本、更新日期、曲数和这一段的 Rating 变化。
+  // 默认只展开最新的一段；手动开关过的记在 pushOpen 里（换时间段重画时保持）
+  const body = !cuts.length ? listHtml(blocks[0].rows) : blocks.map(({ seg, i, rows }, j) => {
     const part = partOf(i);
-    const head = seg.cut ? `<div class="shift-line"><span>${md(seg.cut)} 大版本更新</span>${part ? `<span class="num">${fmtDelta(game, part.d)}</span>` : ''}</div>` : '';
-    const tail = cuts.length && !seg.cut ? `<div class="shift-line old"><span>更新前</span>${part ? `<span class="num">${fmtDelta(game, part.d)}</span>` : ''}</div>` : '';
-    const list = rows.length ? listOf(rows, 15) : `<div class="empty">${cuts.length ? '没有新成绩' : P.inText + '没有新成绩'}</div>`;
-    return head + tail + list;
+    const label = part && part.label ? part.label : seg.cut ? md(seg.cut) + ' 更新后' : '更新前';
+    // 标签里已经有日期（多次更新时的「12/10 更新后」）就不再写
+    const when = label.includes('/') ? '' : seg.cut ? md(seg.cut) + ' 更新后' : md(cuts[0]) + ' 之前';
+    const id = game.id + ':' + (seg.cut || 'pre');
+    const open = id in pushOpen ? pushOpen[id] : j === 0;
+    return `<details class="seg" data-acc="${id}"${open ? ' open' : ''}><summary><span class="acc-arrow"></span>` +
+      `<b>${esc(label)}</b><span class="small muted">${esc(when)}</span>` +
+      `<span class="small num seg-sum">${rows.length} 首${part ? ' · ' + fmtDelta(game, part.d) : ''}</span></summary>${listHtml(rows)}</details>`;
   }).join('');
-  return `<div class="push-head"><b style="color:${game.color}">${esc(game.label)}</b>` +
-    `<span class="small num">${keys.size} 首有新成绩${parts ? ' · Rating ' + fmtParts(game, parts) : ''}</span></div>` + body;
+  // 游戏的大窗口：标题写曲数和 Rating 变化（分段时另起一行靠右，和曲数写在一行手机上放不下）。默认展开
+  const split = parts && parts.length > 1;
+  const id = game.id;
+  const open = id in pushOpen ? pushOpen[id] : true;
+  return `<details class="panel acc" data-acc="${id}"${open ? ' open' : ''}><summary class="push-head"><span class="acc-arrow"></span><b style="color:${game.color}">${esc(game.label)}</b>` +
+    `<span class="small num">${keys.size} 首有新成绩${parts && !split ? ' · Rating ' + fmtParts(game, parts) : ''}</span>` +
+    (split ? `<span class="small num head-parts">Rating ${fmtParts(game, parts)}</span>` : '') + `</summary>` +
+    `<div class="acc-body">${body}</div></details>`;
 }
 
 function render() {
@@ -459,8 +496,15 @@ function renderSessions() {
 }
 function renderPushes() {
   const ok = results.filter((r) => r.status === 'ok' && r.a.since);
-  $('#pushes').innerHTML = ok.map((r) => `<div class="panel">${pushHtml(r)}</div>`).join('');
+  $('#pushes').innerHTML = ok.map(pushHtml).join('');
 }
+// toggle 事件不冒泡，用捕获阶段统一接
+$('#pushes').addEventListener('toggle', (e) => {
+  const id = e.target.dataset && e.target.dataset.acc;
+  if (!id) return;
+  pushOpen[id] = e.target.open;
+  if (!id.includes(':')) store.set('pushOpen', Object.fromEntries(Object.entries(pushOpen).filter(([k]) => !k.includes(':'))));
+}, true);
 
 // ---- B50 图：点卡片上的按钮，用快照画图（src/b50.js），可以下载或分享 ----
 // 默认用最后一个快照；窗口上方的下拉框可以换成以前的任意一个快照（书签每次运行、B50 有变化时存一个）

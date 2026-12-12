@@ -31,6 +31,21 @@ export const capSnap = (game, s) => {
 };
 
 const hasRows = (s) => !!s && !!((s.best || []).length || (s.news || []).length);
+
+// 各枠的平均 = 枠内单曲 Rating 的合计 ÷ 枠的曲数（不是 ÷ 读到的曲数）。枠还没满时（例如大版本更新后的 NEW 枠）空位按 0 算：
+// 这样两个平均按曲数加权就是账号 Rating，打满之前也只会涨不会跌，不会出现两个平均都比 Rating 高的情况。
+// 快照里的字段：中二 b30 / n20（0.0001），舞萌 b35 / n15（0.01），音击 b50 / n10（0.0001）
+const avgOf = (rows, n, unit, dp) => Math.round(sum(rows) / n / unit * 10 ** dp) / 10 ** dp;
+const averages = (game, best, news) => (
+  game === 'chunithm' ? { b30: avgOf(best, 30, 100, 4), n20: avgOf(news, 20, 100, 4) }
+    : game === 'maimai' ? { b35: avgOf(best, 35, 1, 2), n15: avgOf(news, 15, 1, 2) }
+      : game === 'ongeki' ? { b50: avgOf(best, 50, 1000, 4), n10: avgOf(news, 10, 1000, 4) } : {});
+// 以前的书签按读到的曲数平均：有 B50 行的快照按上面的算法重算（返回新对象，不改原来的）
+export const withAverages = (game, s) => {
+  if (!hasRows(s) || !RULES[game]) return s;
+  const c = capSnap(game, s);
+  return { ...s, ...averages(game, c.best || [], c.news || []) };
+};
 const keys = (rows) => new Set((rows || []).map((e) => e[0]));
 const norm = (s) => String(s || '').normalize('NFKC').replace(/\s+/g, ' ').trim();
 
@@ -85,21 +100,20 @@ export function shiftSnap(game, a, b, obs, db) {
   let t = start ? start + ' 00:00' : first ? first.t.slice(0, 10) + ' 00:00' : b.t;
   if (t <= a.t) t = first && first.t > a.t ? first.t : b.t;
   if (t > b.t) t = b.t;
-  const snap = { t, vu: 1, r0: a.r, r, best, news };
-  const avg = (rows, div) => (rows.length ? Math.round(sum(rows) / rows.length * 10000 / div) / 10000 : 0);
-  if (game === 'chunithm') Object.assign(snap, { b30: avg(best, 100), n20: avg(news, 100) });
-  if (game === 'maimai') Object.assign(snap, { c: r, parts: [sum(news), sum(best)], n15: avg(news, 1), b35: avg(best, 1) });
+  const snap = { t, vu: 1, r0: a.r, r, best, news, ...averages(game, best, news) };
+  if (game === 'maimai') Object.assign(snap, { c: r, parts: [sum(news), sum(best)] });
   if (game === 'ongeki') {
     const parts = [Math.floor(sum(news) / 50), Math.floor(sum(best) / 50), Math.floor(sum(a.ps) / 5000)];
-    Object.assign(snap, { c: r, parts, n10: avg(news, 1000), b50: avg(best, 1000), p: parts[2] / 1000, ps: a.ps || [] });
+    Object.assign(snap, { c: r, parts, p: parts[2] / 1000, ps: a.ps || [] });
   }
   return snap;
 }
 
-// 历史记录的快照里补上缺少的转换快照，返回按时间排好的新数组（不改原来的）。已经存在的转换快照照旧保留
+// 历史记录的快照里补上缺少的转换快照，返回按时间排好的新数组（不改原来的）。已经存在的转换快照照旧保留。
+// 顺便按枠的曲数重算各快照的平均（withAverages）
 export function withVersionShifts(game, snaps, obs, db) {
   if (!RULES[game]) return snaps || [];
-  const list = (snaps || []).slice().sort((x, y) => (x.t < y.t ? -1 : x.t > y.t ? 1 : 0));
+  const list = (snaps || []).map((s) => withAverages(game, s)).sort((x, y) => (x.t < y.t ? -1 : x.t > y.t ? 1 : 0));
   const out = [];
   let prev = null; // 上一个带 B50 的普通快照
   let shifted = false; // prev 之后已经有转换快照

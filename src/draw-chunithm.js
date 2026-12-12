@@ -139,8 +139,9 @@ export function drawB50({ name, rating, best, news, footer }) {
   const H = HEAD + SEC + rows(best.length) * (CH + GAP) + SEC + rows(news.length) * (CH + GAP) + FOOT;
   const { cv, g } = newCanvas(H);
   const sum = (l) => l.reduce((a, s) => a + s.rating, 0);
-  const bAvg = best.length ? sum(best) / best.length : 0;
-  const nAvg = news.length ? sum(news) / news.length : 0;
+  // 平均按枠的曲数（30 / 20）算，枠还没满时空位按 0（同 version.js 的 withAverages）
+  const bAvg = sum(best) / 30;
+  const nAvg = sum(news) / 20;
   const total = (sum(best) + sum(news)) / 50;
 
   header(g, 'CHUNITHM  RATING  BEST 50', String(name || ''));

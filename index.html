@@ -94,10 +94,29 @@
   ul.list.push .l2 { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 12px; color: var(--muted); }
   ul.list.push .l2 b { font-size: 13px; color: var(--ink); }
   ul.list.push .where { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  /* 推分区块里大版本更新的分隔行：更新后的推分在上，下面是更新前的 */
-  .shift-line { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin: 10px 0 2px; padding: 4px 8px;
-    border-radius: 6px; background: var(--soft); font-size: 13px; font-weight: 700; }
-  .shift-line.old { font-weight: 400; color: var(--muted); }
+  /* 推分的折叠窗口：每个游戏一个大窗口（details.acc），有大版本更新时里面每个版本一个小窗口（details.seg，更新后的在上） */
+  .pushes { align-items: start; }
+  details.acc > summary, details.seg > summary { list-style: none; cursor: pointer; color: inherit; margin-top: 0; -webkit-tap-highlight-color: transparent; }
+  details.acc > summary::-webkit-details-marker, details.seg > summary::-webkit-details-marker { display: none; }
+  details.acc > summary { font-size: inherit; }
+  details.acc > summary > b { margin-right: auto; }
+  details.acc:not([open]) > summary.push-head { border-bottom: 0; padding-bottom: 0; }
+  .acc-arrow { flex: none; align-self: center; width: 0; height: 0; border-left: 6px solid var(--muted);
+    border-top: 4px solid transparent; border-bottom: 4px solid transparent; transition: transform .15s; }
+  details[open] > summary > .acc-arrow { transform: rotate(90deg); }
+  details.seg { margin-top: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; }
+  details.seg > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; padding: 7px 0; font-size: 13px; }
+  details.seg[open] > summary { border-bottom: 1px solid var(--line); }
+  details.seg > summary .seg-sum { margin-left: auto; white-space: nowrap; }
+  details.seg > summary .delta { margin-left: 2px; font-size: inherit; }
+  details.seg .empty { padding: 10px 0; }
+  /* 大版本更新前后分段的变化：「上个版本 +0.26」这样一组不拆开，只在组和组之间换行（手机上不会把数字单独挤到下一行） */
+  .keep { white-space: nowrap; }
+  .keep .delta { margin-left: 2px; font-size: inherit; }
+  /* 卡片：分段的变化分两行放在大号 Rating 旁边（和没有分段时数字旁边放一个变化对齐） */
+  .rating .parts { display: inline-flex; flex-direction: column; vertical-align: bottom; margin: 0 0 5px 8px;
+    font-size: 12px; font-weight: 400; line-height: 1.35; color: var(--muted); }
+  .push-head .head-parts { flex: 1 1 100%; text-align: right; white-space: normal; margin-top: -4px; }
   .nw { font-size: 10px; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
   details summary { cursor: pointer; color: var(--accent); font-size: 13px; margin-top: 6px; }
 
@@ -129,6 +148,10 @@
   .push-head { flex-wrap: wrap; }
   .push-head > b { white-space: nowrap; }
   .sg .delta { margin-left: 2px; font-size: inherit; }
+  /* 出勤记录里的大版本更新提示：插在更新前后两次出勤之间 */
+  ul.sessions li.s-shift { margin: 6px 0; padding: 6px 10px; border: 0; border-radius: 8px; background: var(--soft); }
+  ul.sessions li.s-shift .s-date { font-weight: 700; }
+  ul.sessions li.s-shift .s-date .small { font-weight: 400; color: var(--muted); }
 
   /* B50 图 */
   .b50-btn { width: 100%; margin-top: 12px; font-size: 14px; font-weight: 600; }
@@ -254,6 +277,6 @@
   </div>
 </div>
 <!-- 版本号 v：每次上传新版本时加 1，手机就会下载新脚本，不会继续用缓存里的旧版（见 README「部署」） -->
-<script type="module" src="src/app.js?v=19"></script>
+<script type="module" src="src/app.js?v=20"></script>
 </body>
 </html>
